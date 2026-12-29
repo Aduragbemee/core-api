@@ -10,6 +10,7 @@ import (
 	"github.com/Aduragbemee/core-api/internal/middleware"
 	"github.com/Aduragbemee/core-api/internal/repository"
 	"github.com/Aduragbemee/core-api/internal/service"
+	"github.com/Aduragbemee/core-api/internal/validation"
 	"github.com/google/uuid"
 )
 
@@ -24,8 +25,8 @@ func NewBookingsHandler(repo *repository.BookingsRepository, authSvc *service.Au
 
 func (h *BookingsHandler) SubmitInquiry(w http.ResponseWriter, r *http.Request) {
 	var b domain.Booking
-	if err := decodeJSON(r, &b); err != nil || b.FullName == "" || b.Email == "" || b.Message == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "full_name, email, and message are required")
+	if err := decodeJSON(r, &b); err != nil || b.FullName == "" || !validation.IsValidEmail(b.Email) || b.Message == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "full_name, valid email, and message are required")
 		return
 	}
 	if b.InquiryType == "" {

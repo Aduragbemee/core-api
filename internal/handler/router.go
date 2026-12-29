@@ -45,6 +45,7 @@ func NewRouter(d RouterDeps) http.Handler {
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.Timeout(30 * time.Second))
+	r.Use(middleware.MaxBodyBytes(2 << 20)) // 2 MB hard limit on all request bodies
 	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.StructuredLogger(d.Logger))
 	r.Use(cors.Handler(cors.Options{

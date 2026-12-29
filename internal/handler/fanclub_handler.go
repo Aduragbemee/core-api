@@ -9,6 +9,7 @@ import (
 	"github.com/Aduragbemee/core-api/internal/domain"
 	"github.com/Aduragbemee/core-api/internal/middleware"
 	"github.com/Aduragbemee/core-api/internal/repository"
+	"github.com/Aduragbemee/core-api/internal/validation"
 )
 
 type FanClubHandler struct {
@@ -27,7 +28,7 @@ func (h *FanClubHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 		Source   string   `json:"source"`
 		Tags     []string `json:"tags"`
 	}
-	if err := decodeJSON(r, &req); err != nil || !strings.Contains(req.Email, "@") {
+	if err := decodeJSON(r, &req); err != nil || !validation.IsValidEmail(req.Email) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "A valid email address is required")
 		return
 	}

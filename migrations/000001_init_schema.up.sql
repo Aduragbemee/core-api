@@ -39,6 +39,7 @@ CREATE TRIGGER trg_users_updated_at
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    family_id       UUID NOT NULL DEFAULT gen_random_uuid(),
     token_hash      TEXT NOT NULL UNIQUE,
     user_agent      TEXT NOT NULL DEFAULT '',
     ip_address      TEXT NOT NULL DEFAULT '',
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 );
 
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens (user_id);
+CREATE INDEX idx_refresh_tokens_family_id ON refresh_tokens (family_id);
 CREATE INDEX idx_refresh_tokens_expires_at ON refresh_tokens (expires_at);
 
 -- ============================================================================
@@ -254,6 +256,7 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_intent_id  TEXT NOT NULL DEFAULT '',
     tracking_number    TEXT NOT NULL DEFAULT '',
     status             TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded')),
+    inventory_restored BOOLEAN NOT NULL DEFAULT FALSE,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -349,6 +352,101 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX idx_audit_logs_created_at ON audit_logs (created_at DESC);
 CREATE INDEX idx_audit_logs_resource ON audit_logs (resource_type, resource_id);
+
+-- ============================================================================
+-- 9. FAN PORTAL, VIP MEMBERSHIPS & TRANSACTIONAL EMAIL QUEUE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS fan_saved_releases (
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    release_id  UUID NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, release_id)
+);
+
+CREATE INDEX idx_fan_saved_releases_user ON fan_saved_releases (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS fan_memberships (
+    id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                  UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    tier                     TEXT NOT NULL DEFAULT 'free' CHECK (tier IN ('free', 'vip', 'inner_circle')),
+    status                   TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'past_due', 'cancelled', 'expired')),
+    provider                 TEXT NOT NULL DEFAULT '',
+    provider_subscription_id TEXT NOT NULL DEFAULT '',
+    current_period_end       TIMESTAMPTZ,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER trg_fan_memberships_updated_at
+    BEFORE UPDATE ON fan_memberships
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS email_jobs (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    to_email        TEXT NOT NULL,
+    to_name         TEXT NOT NULL DEFAULT '',
+    subject         TEXT NOT NULL,
+    html_body       TEXT NOT NULL,
+    template_type   TEXT NOT NULL DEFAULT 'generic',
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'sent', 'failed', 'dead_letter')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    max_attempts    INTEGER NOT NULL DEFAULT 5,
+    last_error      TEXT NOT NULL DEFAULT '',
+    next_run_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sent_at         TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_email_jobs_queue ON email_jobs (status, next_run_at ASC) WHERE status IN ('pending', 'failed');
+
+CREATE TRIGGER trg_email_jobs_updated_at
+    BEFORE UPDATE ON email_jobs
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ============================================================================
+-- 10. IDEMPOTENCY, WEBHOOK DEDUPLICATION, ANALYTICS & SEARCH INDEXES
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    provider        TEXT NOT NULL,
+    event_id        TEXT NOT NULL UNIQUE,
+    event_type      TEXT NOT NULL,
+    payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    processed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key             TEXT PRIMARY KEY,
+    request_path    TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body   JSONB NOT NULL,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_idempotency_keys_expires ON idempotency_keys (expires_at);
+
+CREATE TABLE IF NOT EXISTS analytics_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_type      TEXT NOT NULL CHECK (event_type IN ('release_view', 'track_play', 'stream_click', 'ticket_click', 'epk_download', 'merch_view')),
+    resource_type   TEXT NOT NULL DEFAULT '',
+    resource_id     TEXT NOT NULL DEFAULT '',
+    platform        TEXT NOT NULL DEFAULT '',
+    country         TEXT NOT NULL DEFAULT '',
+    referrer        TEXT NOT NULL DEFAULT '',
+    ip_hash         TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_analytics_events_type_created ON analytics_events (event_type, created_at DESC);
+CREATE INDEX idx_analytics_events_resource ON analytics_events (resource_type, resource_id);
+
+CREATE INDEX idx_releases_title_lower ON releases (LOWER(title));
+CREATE INDEX idx_events_title_city_lower ON events (LOWER(title), LOWER(city));
+CREATE INDEX idx_products_title_lower ON products (LOWER(title));
 
 -- ============================================================================
 -- SEED DEFAULT ARTIST PROFILE

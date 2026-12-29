@@ -48,6 +48,13 @@ type Config struct {
 	SeedAdminName     string
 
 	PaymentWebhookSecret string
+	StripeSecretKey      string
+	PaystackSecretKey    string
+	ResendAPIKey         string
+	EmailFromAddress     string
+	SpotifyClientID      string
+	SpotifyClientSecret  string
+	SpotifyArtistID      string
 }
 
 func Load() (*Config, error) {
@@ -91,6 +98,13 @@ func Load() (*Config, error) {
 		SeedAdminName:     getEnv("SEED_ADMIN_NAME", "Aduragbemee Admin"),
 
 		PaymentWebhookSecret: getEnv("PAYMENT_WEBHOOK_SECRET", ""),
+		StripeSecretKey:      getEnv("STRIPE_SECRET_KEY", ""),
+		PaystackSecretKey:    getEnv("PAYSTACK_SECRET_KEY", ""),
+		ResendAPIKey:         getEnv("RESEND_API_KEY", ""),
+		EmailFromAddress:     getEnv("EMAIL_FROM_ADDRESS", "AduragbemeeSings <noreply@aduragbemeesings.com>"),
+		SpotifyClientID:      getEnv("SPOTIFY_CLIENT_ID", ""),
+		SpotifyClientSecret:  getEnv("SPOTIFY_CLIENT_SECRET", ""),
+		SpotifyArtistID:      getEnv("SPOTIFY_ARTIST_ID", ""),
 	}
 
 	if cfg.AppEnv == "production" && len(cfg.JWTSecret) < 32 {

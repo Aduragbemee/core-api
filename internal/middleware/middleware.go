@@ -29,6 +29,13 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		// Propagate W3C traceparent / request correlation header for OpenTelemetry observability
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			w.Header().Set("traceparent", tp)
+		}
+		if reqID := chimw.GetReqID(r.Context()); reqID != "" {
+			w.Header().Set("X-Request-ID", reqID)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -54,10 +61,14 @@ func StructuredLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 }
 
 func RateLimit(c *cache.Client, limit int, window time.Duration) func(http.Handler) http.Handler {
+	return RateLimitByPrefix(c, "global", limit, window)
+}
+
+func RateLimitByPrefix(c *cache.Client, prefix string, limit int, window time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := ClientIP(r)
-			allowed, _, _ := c.AllowRateLimit(r.Context(), ip, limit, window)
+			key := prefix + ":" + ClientIP(r)
+			allowed, _, _ := c.AllowRateLimit(r.Context(), key, limit, window)
 			if !allowed {
 				writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests. Please try again shortly.")
 				return

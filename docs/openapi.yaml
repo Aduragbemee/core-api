@@ -28,6 +28,29 @@ paths:
       tags: [System]
       responses:
         "200": { description: Service is ready }
+  /metrics:
+    get:
+      summary: Prometheus-compatible runtime and DB pool metrics
+      tags: [System]
+      responses:
+        "200": { description: Prometheus metrics }
+  /api/v1/search:
+    get:
+      summary: Unified public search across releases, events, and merch
+      tags: [Discovery]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2 }
+      responses:
+        "200": { description: Search results }
+  /api/v1/analytics/events:
+    post:
+      summary: Track engagement events (plays, streaming clicks, ticket clicks, EPK downloads)
+      tags: [Analytics]
+      responses:
+        "202": { description: Event accepted }
   /api/v1/auth/login:
     post:
       summary: Authenticate and receive JWT access + refresh tokens
@@ -213,3 +236,23 @@ paths:
       security: [{ BearerAuth: [] }]
       responses:
         "200": { description: Paginated audit logs }
+  /api/v1/admin/dashboard/stats:
+    get:
+      summary: Aggregated artist & management dashboard KPIs
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Dashboard statistics }
+  /api/v1/admin/users:
+    get:
+      summary: List team and user accounts (Admin only)
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated users }
+    post:
+      summary: Create a new team member account (Admin only)
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "201": { description: User created }

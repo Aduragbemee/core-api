@@ -16,9 +16,13 @@ import (
 	"github.com/Aduragbemee/core-api/internal/config"
 	"github.com/Aduragbemee/core-api/internal/database"
 	"github.com/Aduragbemee/core-api/internal/handler"
+	"github.com/Aduragbemee/core-api/internal/integrations/spotify"
+	"github.com/Aduragbemee/core-api/internal/mailer"
+	"github.com/Aduragbemee/core-api/internal/payments"
 	"github.com/Aduragbemee/core-api/internal/repository"
 	"github.com/Aduragbemee/core-api/internal/service"
 	"github.com/Aduragbemee/core-api/internal/storage"
+	"github.com/Aduragbemee/core-api/internal/worker"
 )
 
 func main() {
@@ -60,8 +64,18 @@ func main() {
 		logger.Warn("s3 storage initialization failed; media presigning disabled", "error", err)
 	}
 
-	// 4. Repositories & Services
+	// 4. Repositories, Integrations, Services & Background Worker
 	authRepo := repository.NewAuthRepository(pool)
+	discogRepo := repository.NewDiscographyRepository(pool)
+	merchRepo := repository.NewMerchRepository(pool)
+	analyticsRepo := repository.NewAnalyticsRepository(pool)
+	emailRepo := repository.NewEmailQueueRepository(pool)
+	fanPortalRepo := repository.NewFanPortalRepository(pool)
+
+	mailSender := mailer.NewSender(cfg.ResendAPIKey, cfg.EmailFromAddress, logger)
+	paymentGW := payments.NewGateway(cfg.StripeSecretKey, cfg.PaystackSecretKey)
+	spotifyClient := spotify.NewClient(cfg.SpotifyClientID, cfg.SpotifyClientSecret)
+
 	tokenManager := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL, cfg.JWTIssuer)
 	authService := service.NewAuthService(authRepo, tokenManager, logger)
 
@@ -69,20 +83,26 @@ func main() {
 		logger.Warn("failed to seed initial admin", "error", err)
 	}
 
+	scheduler := worker.NewScheduler(authRepo, merchRepo, analyticsRepo, emailRepo, mailSender, logger)
+	go scheduler.Start(ctx)
+
 	// 5. HTTP Router
 	router := handler.NewRouter(handler.RouterDeps{
-		Config:      cfg,
-		Logger:      logger,
-		DB:          pool,
-		Cache:       redisClient,
-		Tokens:      tokenManager,
-		Auth:        handler.NewAuthHandler(authService),
-		Discography: handler.NewDiscographyHandler(repository.NewDiscographyRepository(pool), redisClient, authService),
-		Events:      handler.NewEventsHandler(repository.NewEventsRepository(pool)),
-		Bookings:    handler.NewBookingsHandler(repository.NewBookingsRepository(pool), authService),
-		FanClub:     handler.NewFanClubHandler(repository.NewFanClubRepository(pool)),
-		Merch:       handler.NewMerchHandler(repository.NewMerchRepository(pool), cfg.PaymentWebhookSecret),
-		EPK:         handler.NewEPKHandler(repository.NewEPKRepository(pool), redisClient, s3Client),
+		Config:       cfg,
+		Logger:       logger,
+		DB:           pool,
+		Cache:        redisClient,
+		Tokens:       tokenManager,
+		Auth:         handler.NewAuthHandler(authService),
+		Discography:  handler.NewDiscographyHandler(discogRepo, redisClient, authService),
+		Events:       handler.NewEventsHandler(repository.NewEventsRepository(pool)),
+		Bookings:     handler.NewBookingsHandler(repository.NewBookingsRepository(pool), authService),
+		FanClub:      handler.NewFanClubHandler(repository.NewFanClubRepository(pool)),
+		Merch:        handler.NewMerchHandler(merchRepo, cfg.PaymentWebhookSecret),
+		EPK:          handler.NewEPKHandler(repository.NewEPKRepository(pool), redisClient, s3Client),
+		Analytics:    handler.NewAnalyticsHandler(analyticsRepo),
+		FanPortal:    handler.NewFanPortalHandler(fanPortalRepo, authService, emailRepo),
+		Integrations: handler.NewIntegrationsHandler(paymentGW, spotifyClient, cfg.SpotifyArtistID, discogRepo, emailRepo, authService),
 	})
 
 	srv := &http.Server{

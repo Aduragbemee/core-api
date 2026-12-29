@@ -1,3 +1,9 @@
+DROP TABLE IF EXISTS analytics_events;
+DROP TABLE IF EXISTS idempotency_keys;
+DROP TABLE IF EXISTS webhook_events;
+DROP TABLE IF EXISTS email_jobs;
+DROP TABLE IF EXISTS fan_memberships;
+DROP TABLE IF EXISTS fan_saved_releases;
 DROP TABLE IF EXISTS audit_logs;
 DROP TABLE IF EXISTS media_assets;
 DROP TABLE IF EXISTS artist_profile;

@@ -2,8 +2,10 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/Aduragbemee/core-api/docs"
@@ -29,8 +31,11 @@ type RouterDeps struct {
 	Events      *EventsHandler
 	Bookings    *BookingsHandler
 	FanClub     *FanClubHandler
-	Merch       *MerchHandler
-	EPK         *EPKHandler
+	Merch        *MerchHandler
+	EPK          *EPKHandler
+	Analytics    *AnalyticsHandler
+	FanPortal    *FanPortalHandler
+	Integrations *IntegrationsHandler
 }
 
 func NewRouter(d RouterDeps) http.Handler {
@@ -80,6 +85,22 @@ func NewRouter(d RouterDeps) http.Handler {
 		}, nil)
 	})
 
+	// Prometheus-compatible runtime & DB pool metrics
+	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		stat := d.DB.Stat()
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = fmt.Fprintf(w,
+			"# TYPE go_goroutines gauge\ngo_goroutines %d\n"+
+				"# TYPE go_memstats_alloc_bytes gauge\ngo_memstats_alloc_bytes %d\n"+
+				"# TYPE db_pool_total_conns gauge\ndb_pool_total_conns %d\n"+
+				"# TYPE db_pool_acquired_conns gauge\ndb_pool_acquired_conns %d\n"+
+				"# TYPE db_pool_idle_conns gauge\ndb_pool_idle_conns %d\n",
+			runtime.NumGoroutine(), mem.Alloc, stat.TotalConns(), stat.AcquiredConns(), stat.IdleConns(),
+		)
+	})
+
 	// OpenAPI 3.0 Spec & Interactive Swagger UI
 	r.Get("/docs/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
@@ -92,13 +113,35 @@ func NewRouter(d RouterDeps) http.Handler {
 
 	// API v1
 	r.Route("/api/v1", func(v1 chi.Router) {
-		// Auth
+		// Auth (stricter brute-force rate limit on login & register)
 		v1.Route("/auth", func(ar chi.Router) {
-			ar.Post("/login", d.Auth.Login)
+			ar.With(middleware.RateLimitByPrefix(d.Cache, "login", 10, time.Minute)).Post("/login", d.Auth.Login)
+			if d.FanPortal != nil {
+				ar.With(middleware.RateLimitByPrefix(d.Cache, "register", 5, time.Minute)).Post("/register", d.FanPortal.Register)
+			}
 			ar.Post("/refresh", d.Auth.Refresh)
 			ar.Post("/logout", d.Auth.Logout)
 			ar.With(middleware.RequireAuth(d.Tokens)).Get("/me", d.Auth.Me)
+			ar.With(middleware.RequireAuth(d.Tokens)).Post("/logout-all", d.Auth.LogoutAll)
+			ar.With(middleware.RequireAuth(d.Tokens)).Post("/change-password", d.Auth.ChangePassword)
 		})
+
+		// Authenticated Fan Account Portal
+		if d.FanPortal != nil {
+			v1.Route("/fan", func(fr chi.Router) {
+				fr.Use(middleware.RequireAuth(d.Tokens))
+				fr.Get("/saved-releases", d.FanPortal.ListSavedReleases)
+				fr.Post("/saved-releases/{releaseId}", d.FanPortal.SaveRelease)
+				fr.Delete("/saved-releases/{releaseId}", d.FanPortal.UnsaveRelease)
+				fr.Get("/orders", d.FanPortal.ListMyOrders)
+				fr.Get("/membership", d.FanPortal.GetMyMembership)
+				fr.Get("/exclusives", d.FanPortal.ListExclusives)
+			})
+		}
+
+		// Unified Public Search & Analytics Tracking
+		v1.Get("/search", d.Analytics.Search)
+		v1.Post("/analytics/events", d.Analytics.TrackEvent)
 
 		// Public Discography
 		v1.Get("/releases", d.Discography.ListPublicReleases)
@@ -120,6 +163,10 @@ func NewRouter(d RouterDeps) http.Handler {
 		v1.Get("/merch/products", d.Merch.ListPublicProducts)
 		v1.Get("/merch/products/{idOrSlug}", d.Merch.GetPublicProduct)
 		v1.Post("/merch/orders", d.Merch.CreateOrder)
+		v1.Get("/merch/orders/{orderNumber}", d.Merch.LookupCustomerOrder)
+		if d.Integrations != nil {
+			v1.Post("/merch/checkout", d.Integrations.CreateCheckoutSession)
+		}
 		v1.Post("/webhooks/payments", d.Merch.PaymentWebhook)
 
 		// Public EPK & Media Gallery
@@ -160,6 +207,7 @@ func NewRouter(d RouterDeps) http.Handler {
 			adm.Put("/merch/products/{id}", d.Merch.UpdateProduct)
 			adm.Delete("/merch/products/{id}", d.Merch.DeleteProduct)
 			adm.Get("/merch/orders", d.Merch.ListOrders)
+			adm.Get("/merch/orders/{id}", d.Merch.GetOrderAdmin)
 			adm.Patch("/merch/orders/{id}", d.Merch.UpdateOrderStatus)
 
 			// EPK & Media Uploads
@@ -168,8 +216,20 @@ func NewRouter(d RouterDeps) http.Handler {
 			adm.Post("/epk/media", d.EPK.CreateMediaAsset)
 			adm.Delete("/epk/media/{id}", d.EPK.DeleteMediaAsset)
 
-			// Audit Logs (Admin & Manager only)
+			// Dashboard Analytics & Audit Logs (Admin & Manager only)
+			adm.With(middleware.RequireRoles(domain.RoleAdmin, domain.RoleManager)).Get("/dashboard/stats", d.Analytics.DashboardStats)
 			adm.With(middleware.RequireRoles(domain.RoleAdmin, domain.RoleManager)).Get("/audit-logs", d.Auth.ListAuditLogs)
+
+			// Team & User Management (Admin only)
+			adm.With(middleware.RequireRoles(domain.RoleAdmin)).Get("/users", d.Auth.ListUsers)
+			adm.With(middleware.RequireRoles(domain.RoleAdmin)).Post("/users", d.Auth.CreateUser)
+			adm.With(middleware.RequireRoles(domain.RoleAdmin)).Patch("/users/{id}/status", d.Auth.SetUserActive)
+
+			// 3rd-Party Integrations & Email Campaigns (Admin & Manager)
+			if d.Integrations != nil {
+				adm.With(middleware.RequireRoles(domain.RoleAdmin, domain.RoleManager)).Post("/integrations/spotify/sync", d.Integrations.SyncSpotifyCatalog)
+				adm.With(middleware.RequireRoles(domain.RoleAdmin, domain.RoleManager)).Post("/campaigns/broadcast", d.Integrations.BroadcastCampaign)
+			}
 		})
 	})
 

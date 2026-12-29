@@ -13,6 +13,7 @@ import (
 
 	"github.com/Aduragbemee/core-api/internal/domain"
 	"github.com/Aduragbemee/core-api/internal/repository"
+	"github.com/Aduragbemee/core-api/internal/validation"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -47,6 +48,17 @@ func (h *MerchHandler) GetPublicProduct(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *MerchHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempotencyKey != "" {
+		if status, cachedBody, hit, err := h.repo.GetIdempotencyResponse(r.Context(), idempotencyKey); err == nil && hit {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Idempotency-Replayed", "true")
+			w.WriteHeader(status)
+			_, _ = w.Write(cachedBody)
+			return
+		}
+	}
+
 	var req struct {
 		CustomerEmail   string                      `json:"customer_email"`
 		CustomerName    string                      `json:"customer_name"`
@@ -57,13 +69,13 @@ func (h *MerchHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		PaymentIntentID string                      `json:"payment_intent_id"`
 		Items           []repository.OrderItemInput `json:"items"`
 	}
-	if err := decodeJSON(r, &req); err != nil || req.CustomerEmail == "" || req.CustomerName == "" || len(req.Items) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "customer_email, customer_name, and at least one item are required")
+	if err := decodeJSON(r, &req); err != nil || !validation.IsValidEmail(req.CustomerEmail) || req.CustomerName == "" || len(req.Items) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "valid customer_email, customer_name, and at least one item are required")
 		return
 	}
 	for _, it := range req.Items {
-		if it.Quantity <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid_quantity", "Each item quantity must be greater than zero")
+		if it.Quantity <= 0 || it.Quantity > 50 {
+			writeError(w, http.StatusBadRequest, "invalid_quantity", "Each item quantity must be between 1 and 50")
 			return
 		}
 	}
@@ -84,10 +96,46 @@ func (h *MerchHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		handleDomainError(w, err)
 		return
 	}
+
+	if idempotencyKey != "" {
+		if encoded, err := json.Marshal(Envelope{Data: order}); err == nil {
+			_ = h.repo.SaveIdempotencyResponse(r.Context(), idempotencyKey, r.URL.Path, http.StatusCreated, encoded, 24*time.Hour)
+		}
+	}
+
 	writeJSON(w, http.StatusCreated, order, nil)
 }
 
-// PaymentWebhook verifies an HMAC-SHA256 signature (X-Webhook-Signature) and updates order status.
+func (h *MerchHandler) LookupCustomerOrder(w http.ResponseWriter, r *http.Request) {
+	orderNumber := chi.URLParam(r, "orderNumber")
+	email := strings.TrimSpace(r.URL.Query().Get("email"))
+	if orderNumber == "" || !validation.IsValidEmail(email) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "orderNumber and valid email query parameter are required")
+		return
+	}
+	order, err := h.repo.LookupCustomerOrder(r.Context(), orderNumber, email)
+	if err != nil {
+		handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order, nil)
+}
+
+func (h *MerchHandler) GetOrderAdmin(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "Invalid order UUID")
+		return
+	}
+	order, err := h.repo.GetOrderByID(r.Context(), id)
+	if err != nil {
+		handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order, nil)
+}
+
+// PaymentWebhook verifies an HMAC-SHA256 signature (X-Webhook-Signature), deduplicates by event_id, and updates order status + inventory atomically.
 func (h *MerchHandler) PaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -107,12 +155,17 @@ func (h *MerchHandler) PaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload struct {
+		EventID         string `json:"event_id"`
+		Provider        string `json:"provider"`
 		PaymentIntentID string `json:"payment_intent_id"`
 		Event           string `json:"event"` // payment.succeeded, payment.refunded, payment.cancelled
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || payload.PaymentIntentID == "" {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "payment_intent_id and event are required")
 		return
+	}
+	if payload.Provider == "" {
+		payload.Provider = "stripe"
 	}
 
 	statusMap := map[string]string{
@@ -126,8 +179,13 @@ func (h *MerchHandler) PaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.repo.UpdateOrderStatusByPaymentIntent(r.Context(), payload.PaymentIntentID, newStatus); err != nil {
+	alreadyProcessed, err := h.repo.ProcessPaymentWebhookTx(r.Context(), payload.Provider, payload.EventID, payload.Event, payload.PaymentIntentID, newStatus, body)
+	if err != nil {
 		handleDomainError(w, err)
+		return
+	}
+	if alreadyProcessed {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "already_processed"}, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "processed"}, nil)

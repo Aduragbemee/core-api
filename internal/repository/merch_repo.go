@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/Aduragbemee/core-api/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -241,17 +244,14 @@ func (r *MerchRepository) ListOrders(ctx context.Context, status string, p domai
 	return items, total, nil
 }
 
-func (r *MerchRepository) UpdateOrderStatus(ctx context.Context, id uuid.UUID, status, trackingNumber string) (*domain.Order, error) {
+func (r *MerchRepository) GetOrderByID(ctx context.Context, id uuid.UUID) (*domain.Order, error) {
 	o := &domain.Order{}
 	err := r.pool.QueryRow(ctx, `
-		UPDATE orders
-		SET status = COALESCE(NULLIF($2, ''), status),
-		    tracking_number = COALESCE(NULLIF($3, ''), tracking_number)
-		WHERE id = $1
-		RETURNING id, order_number, customer_email, customer_name, shipping_address, subtotal_cents,
-		          shipping_cents, total_cents, currency, payment_provider, payment_intent_id,
-		          tracking_number, status, created_at, updated_at
-	`, id, status, trackingNumber).Scan(
+		SELECT id, order_number, customer_email, customer_name, shipping_address, subtotal_cents,
+		       shipping_cents, total_cents, currency, payment_provider, payment_intent_id,
+		       tracking_number, status, created_at, updated_at
+		FROM orders WHERE id = $1
+	`, id).Scan(
 		&o.ID, &o.OrderNumber, &o.CustomerEmail, &o.CustomerName, &o.ShippingAddress,
 		&o.SubtotalCents, &o.ShippingCents, &o.TotalCents, &o.Currency, &o.PaymentProvider,
 		&o.PaymentIntentID, &o.TrackingNumber, &o.Status, &o.CreatedAt, &o.UpdatedAt,
@@ -259,18 +259,223 @@ func (r *MerchRepository) UpdateOrderStatus(ctx context.Context, id uuid.UUID, s
 	if err != nil {
 		return nil, mapPGError(err)
 	}
+	items, err := r.listOrderItems(ctx, o.ID)
+	if err != nil {
+		return nil, err
+	}
+	o.Items = items
 	return o, nil
 }
 
-func (r *MerchRepository) UpdateOrderStatusByPaymentIntent(ctx context.Context, paymentIntentID, status string) error {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE orders SET status = $2 WHERE payment_intent_id = $1
-	`, paymentIntentID, status)
+func (r *MerchRepository) LookupCustomerOrder(ctx context.Context, orderNumber, email string) (*domain.Order, error) {
+	o := &domain.Order{}
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, order_number, customer_email, customer_name, shipping_address, subtotal_cents,
+		       shipping_cents, total_cents, currency, payment_provider, payment_intent_id,
+		       tracking_number, status, created_at, updated_at
+		FROM orders
+		WHERE order_number = $1 AND LOWER(customer_email) = LOWER($2)
+	`, orderNumber, email).Scan(
+		&o.ID, &o.OrderNumber, &o.CustomerEmail, &o.CustomerName, &o.ShippingAddress,
+		&o.SubtotalCents, &o.ShippingCents, &o.TotalCents, &o.Currency, &o.PaymentProvider,
+		&o.PaymentIntentID, &o.TrackingNumber, &o.Status, &o.CreatedAt, &o.UpdatedAt,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	items, err := r.listOrderItems(ctx, o.ID)
+	if err != nil {
+		return nil, err
+	}
+	o.Items = items
+	return o, nil
+}
+
+func (r *MerchRepository) listOrderItems(ctx context.Context, orderID uuid.UUID) ([]domain.OrderItem, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, order_id, product_id, product_title, variant_label, quantity, unit_price_cents, created_at
+		FROM order_items WHERE order_id = $1
+	`, orderID)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	items := make([]domain.OrderItem, 0)
+	for rows.Next() {
+		var it domain.OrderItem
+		if err := rows.Scan(&it.ID, &it.OrderID, &it.ProductID, &it.ProductTitle, &it.VariantLabel, &it.Quantity, &it.UnitPriceCents, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, nil
+}
+
+func (r *MerchRepository) UpdateOrderStatus(ctx context.Context, id uuid.UUID, status, trackingNumber string) (*domain.Order, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	o := &domain.Order{}
+	var restored bool
+	err = tx.QueryRow(ctx, `
+		UPDATE orders
+		SET status = COALESCE(NULLIF($2, ''), status),
+		    tracking_number = COALESCE(NULLIF($3, ''), tracking_number)
+		WHERE id = $1
+		RETURNING id, order_number, customer_email, customer_name, shipping_address, subtotal_cents,
+		          shipping_cents, total_cents, currency, payment_provider, payment_intent_id,
+		          tracking_number, status, inventory_restored, created_at, updated_at
+	`, id, status, trackingNumber).Scan(
+		&o.ID, &o.OrderNumber, &o.CustomerEmail, &o.CustomerName, &o.ShippingAddress,
+		&o.SubtotalCents, &o.ShippingCents, &o.TotalCents, &o.Currency, &o.PaymentProvider,
+		&o.PaymentIntentID, &o.TrackingNumber, &o.Status, &restored, &o.CreatedAt, &o.UpdatedAt,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+
+	if (o.Status == "cancelled" || o.Status == "refunded") && !restored {
+		if err := restoreInventoryTx(ctx, tx, o.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// ProcessPaymentWebhookTx deduplicates by event_id, updates order status, and atomically restores inventory on cancel/refund.
+func (r *MerchRepository) ProcessPaymentWebhookTx(ctx context.Context, provider, eventID, eventType, paymentIntentID, newStatus string, rawPayload json.RawMessage) (alreadyProcessed bool, err error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if eventID != "" {
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO webhook_events (provider, event_id, event_type, payload)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (event_id) DO NOTHING
+		`, provider, eventID, eventType, defaultJSON(rawPayload, "{}"))
+		if err != nil {
+			return false, mapPGError(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return true, nil
+		}
+	}
+
+	var orderID uuid.UUID
+	var restored bool
+	err = tx.QueryRow(ctx, `
+		UPDATE orders
+		SET status = $2
+		WHERE payment_intent_id = $1
+		RETURNING id, inventory_restored
+	`, paymentIntentID, newStatus).Scan(&orderID, &restored)
+	if err != nil {
+		return false, mapPGError(err)
+	}
+
+	if (newStatus == "cancelled" || newStatus == "refunded") && !restored {
+		if err := restoreInventoryTx(ctx, tx, orderID); err != nil {
+			return false, err
+		}
+	}
+
+	return false, tx.Commit(ctx)
+}
+
+// ExpireStalePendingOrders cancels pending orders older than cutoff and restores their reserved inventory.
+func (r *MerchRepository) ExpireStalePendingOrders(ctx context.Context, olderThan time.Duration) (int, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cutoff := time.Now().UTC().Add(-olderThan)
+	rows, err := tx.Query(ctx, `
+		UPDATE orders
+		SET status = 'cancelled'
+		WHERE status = 'pending' AND created_at < $1 AND inventory_restored = FALSE
+		RETURNING id
+	`, cutoff)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+
+	for _, id := range ids {
+		if err := restoreInventoryTx(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+func (r *MerchRepository) GetIdempotencyResponse(ctx context.Context, key string) (int, json.RawMessage, bool, error) {
+	var status int
+	var body json.RawMessage
+	err := r.pool.QueryRow(ctx, `
+		SELECT response_status, response_body
+		FROM idempotency_keys
+		WHERE key = $1 AND expires_at > NOW()
+	`, key).Scan(&status, &body)
+	if err == pgx.ErrNoRows {
+		return 0, nil, false, nil
+	}
+	if err != nil {
+		return 0, nil, false, mapPGError(err)
+	}
+	return status, body, true, nil
+}
+
+func (r *MerchRepository) SaveIdempotencyResponse(ctx context.Context, key, path string, status int, body json.RawMessage, ttl time.Duration) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO idempotency_keys (key, request_path, response_status, response_body, expires_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (key) DO NOTHING
+	`, key, path, status, body, time.Now().UTC().Add(ttl))
+	return mapPGError(err)
+}
+
+func (r *MerchRepository) PurgeExpiredIdempotencyKeys(ctx context.Context) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE expires_at < NOW()`)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+func restoreInventoryTx(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE products p
+		SET inventory_count = p.inventory_count + oi.quantity
+		FROM order_items oi
+		WHERE oi.order_id = $1 AND oi.product_id = p.id
+	`, orderID)
 	if err != nil {
 		return mapPGError(err)
 	}
-	if tag.RowsAffected() == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+	_, err = tx.Exec(ctx, `UPDATE orders SET inventory_restored = TRUE WHERE id = $1`, orderID)
+	return mapPGError(err)
 }

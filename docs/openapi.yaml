@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: AduragbemeeSings Core API
+  version: 1.0.0
+  description: >
+    Production-grade Go REST API powering the AduragbemeeSings musical artist platform:
+    Discography, Events & Tour Dates, Bookings & Management, Fan Club & Newsletter,
+    Merch Store & Orders, and EPK / Media Gallery.
+servers:
+  - url: http://localhost:8080
+    description: Local Development
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      tags: [System]
+      responses:
+        "200": { description: Service is alive }
+  /readyz:
+    get:
+      summary: Readiness probe (PostgreSQL & Redis)
+      tags: [System]
+      responses:
+        "200": { description: Service is ready }
+  /api/v1/auth/login:
+    post:
+      summary: Authenticate and receive JWT access + refresh tokens
+      tags: [Auth]
+      responses:
+        "200": { description: Authenticated }
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate refresh token and issue new access token
+      tags: [Auth]
+      responses:
+        "200": { description: Token refreshed }
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke refresh token
+      tags: [Auth]
+      responses:
+        "200": { description: Logged out }
+  /api/v1/auth/me:
+    get:
+      summary: Get current authenticated user profile
+      tags: [Auth]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Current user }
+  /api/v1/releases:
+    get:
+      summary: List published releases (Singles, EPs, Albums)
+      tags: [Discography]
+      responses:
+        "200": { description: Paginated releases }
+  /api/v1/releases/{idOrSlug}:
+    get:
+      summary: Get published release with tracks and lyrics
+      tags: [Discography]
+      parameters:
+        - name: idOrSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Release detail }
+  /api/v1/events:
+    get:
+      summary: List published events and tour dates
+      tags: [Events]
+      responses:
+        "200": { description: Paginated events }
+  /api/v1/events/{idOrSlug}:
+    get:
+      summary: Get published event detail
+      tags: [Events]
+      parameters:
+        - name: idOrSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Event detail }
+  /api/v1/bookings:
+    post:
+      summary: Submit a booking, press, collaboration, or management inquiry
+      tags: [Bookings]
+      responses:
+        "201": { description: Inquiry created with reference code }
+  /api/v1/fanclub/subscribe:
+    post:
+      summary: Subscribe to fan club and newsletter
+      tags: [FanClub]
+      responses:
+        "201": { description: Subscribed }
+  /api/v1/fanclub/unsubscribe:
+    post:
+      summary: Unsubscribe via token
+      tags: [FanClub]
+      responses:
+        "200": { description: Unsubscribed }
+  /api/v1/fanclub/announcements:
+    get:
+      summary: List published fan club announcements
+      tags: [FanClub]
+      responses:
+        "200": { description: Paginated announcements }
+  /api/v1/merch/products:
+    get:
+      summary: List active merch products
+      tags: [Merch]
+      responses:
+        "200": { description: Paginated products }
+  /api/v1/merch/products/{idOrSlug}:
+    get:
+      summary: Get merch product detail
+      tags: [Merch]
+      parameters:
+        - name: idOrSlug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Product detail }
+  /api/v1/merch/orders:
+    post:
+      summary: Create a merch order with atomic inventory reservation
+      tags: [Merch]
+      responses:
+        "201": { description: Order created }
+  /api/v1/webhooks/payments:
+    post:
+      summary: HMAC-verified payment provider webhook
+      tags: [Merch]
+      responses:
+        "200": { description: Webhook processed }
+  /api/v1/epk/profile:
+    get:
+      summary: Get official artist EPK profile, bio, socials, and press quotes
+      tags: [EPK]
+      responses:
+        "200": { description: Artist profile }
+  /api/v1/epk/media:
+    get:
+      summary: List media gallery and EPK press assets
+      tags: [EPK]
+      responses:
+        "200": { description: Paginated media assets }
+  /api/v1/admin/releases:
+    get:
+      summary: List all releases (including drafts)
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated releases }
+    post:
+      summary: Create a release
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "201": { description: Release created }
+  /api/v1/admin/events:
+    get:
+      summary: List all events
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated events }
+    post:
+      summary: Create an event
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "201": { description: Event created }
+  /api/v1/admin/bookings:
+    get:
+      summary: List booking inquiries
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated bookings }
+  /api/v1/admin/fanclub/subscribers:
+    get:
+      summary: List fan club subscribers
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated subscribers }
+  /api/v1/admin/merch/orders:
+    get:
+      summary: List merch orders
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated orders }
+  /api/v1/admin/epk/media/presign:
+    post:
+      summary: Generate S3-compatible presigned PUT URL for media upload
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Presigned upload URL }
+  /api/v1/admin/audit-logs:
+    get:
+      summary: List admin audit trail logs
+      tags: [Admin]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Paginated audit logs }

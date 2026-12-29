@@ -5,8 +5,8 @@
 *.dll
 *.so
 *.dylib
-core-api
-migrate
+/core-api
+/migrate
 
 # Test & Coverage
 *.test

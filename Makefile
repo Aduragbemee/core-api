@@ -10,10 +10,9 @@ COMPOSE_DEV   := docker compose -f docker-compose.yml
 COMPOSE_PROD  := docker compose -f docker-compose.prod.yml
 
 .PHONY: help setup run dev build clean tidy fmt vet lint test test-cover \
-        migrate db-shell \
-        docker-dev-up docker-dev-down docker-dev-logs docker-dev-restart \
-        docker-prod-build docker-prod-up docker-prod-down docker-prod-logs \
-        check
+        migrate db-shell check \
+        dev-up dev-down dev-logs dev-restart \
+        prod-build prod-up prod-down prod-logs
 
 help: ## Show this help menu
 	@echo ""
@@ -78,28 +77,28 @@ clean: ## Remove build artifacts and coverage files
 	rm -rf bin/ tmp/ coverage.out coverage.html
 
 ## --- Docker (Development) ---
-docker-dev-up: ## Start dev stack (hot-reload API + Postgres + Redis + MinIO)
+dev-up: ## Start dev stack (hot-reload API + Postgres + Redis + MinIO)
 	$(COMPOSE_DEV) up -d --build
 
-docker-dev-down: ## Stop dev stack
+dev-down: ## Stop dev stack
 	$(COMPOSE_DEV) down
 
-docker-dev-logs: ## Tail dev API logs
+dev-logs: ## Tail dev API logs
 	$(COMPOSE_DEV) logs -f api
 
-docker-dev-restart: ## Restart dev API container
+dev-restart: ## Restart dev API container
 	$(COMPOSE_DEV) restart api
 
 ## --- Docker (Production) ---
-docker-prod-build: ## Build hardened production Docker image
+prod-build: ## Build hardened production Docker image
 	docker build --build-arg VERSION=$(VERSION) -t aduragbemee/$(APP_NAME):$(VERSION) -t aduragbemee/$(APP_NAME):latest .
 
-docker-prod-up: ## Start hardened production stack (requires .env)
+prod-up: ## Start hardened production stack (requires .env)
 	@test -f .env || (echo "ERROR: .env file is required for production!" && exit 1)
 	$(COMPOSE_PROD) up -d --build
 
-docker-prod-down: ## Stop production stack
+prod-down: ## Stop production stack
 	$(COMPOSE_PROD) down
 
-docker-prod-logs: ## Tail production API logs
+prod-logs: ## Tail production API logs
 	$(COMPOSE_PROD) logs -f api

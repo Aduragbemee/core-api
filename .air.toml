@@ -1,0 +1,17 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/core-api ./cmd/api"
+  bin = "./tmp/core-api"
+  delay = 500
+  exclude_dir = ["bin", "tmp", "vendor", ".git", ".github"]
+  include_ext = ["go", "sql", "yaml"]
+  kill_delay = "2s"
+  send_interrupt = true
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = true

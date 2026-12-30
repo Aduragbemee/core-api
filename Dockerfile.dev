@@ -1,0 +1,17 @@
+# Development Dockerfile with live hot-reload via Air
+FROM golang:1.26-alpine
+
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates curl tzdata \
+    && go install github.com/air-verse/air@latest
+
+# Pre-cache Go modules
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+EXPOSE 8080
+
+CMD ["air", "-c", ".air.toml"]

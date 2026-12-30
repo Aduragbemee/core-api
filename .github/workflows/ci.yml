@@ -6,25 +6,98 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-test:
+  lint-and-security:
+    name: Lint & Security Scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Vet
+      - name: Go Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -race -coverprofile=coverage.out ./...
+      - name: Vulnerability Check (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
-      - name: Build Binaries
+  test-and-migrate:
+    name: Test & Migration Verification
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aduragbemee
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: aduragbemee_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Embedded Migrations against PostgreSQL 16
+        env:
+          DATABASE_URL: postgres://aduragbemee:test_password@localhost:5432/aduragbemee_test?sslmode=disable
+        run: go run ./cmd/migrate
+
+      - name: Run Test Suite with Race Detector
+        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+      - name: Upload Coverage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.out
+
+  build:
+    name: Build Binaries & Docker Image
+    runs-on: ubuntu-latest
+    needs: [lint-and-security, test-and-migrate]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Production Binaries
         run: |
-          go build -o bin/core-api ./cmd/api
-          go build -o bin/migrate ./cmd/migrate
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/core-api ./cmd/api
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/migrate ./cmd/migrate
+
+      - name: Verify Production Docker Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: aduragbemee/core-api:ci

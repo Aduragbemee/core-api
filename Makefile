@@ -12,6 +12,7 @@ COMPOSE_PROD  := docker compose -f docker-compose.prod.yml
 .PHONY: help setup run dev build clean tidy fmt vet lint test test-cover \
         migrate db-shell check \
         dev-up dev-down dev-logs dev-restart \
+        obs-up obs-down \
         prod-build prod-up prod-down prod-logs
 
 help: ## Show this help menu
@@ -88,6 +89,13 @@ dev-logs: ## Tail dev API logs
 
 dev-restart: ## Restart dev API container
 	$(COMPOSE_DEV) restart api
+
+## --- Observability (Prometheus + Grafana) ---
+obs-up: ## Start dev stack + Prometheus (9090) & Grafana (3001)
+	docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --build
+
+obs-down: ## Stop dev + observability stack
+	docker compose -f docker-compose.yml -f docker-compose.observability.yml down
 
 ## --- Docker (Production) ---
 prod-build: ## Build hardened production Docker image
